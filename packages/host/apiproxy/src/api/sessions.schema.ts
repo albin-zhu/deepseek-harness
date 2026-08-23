@@ -327,6 +327,19 @@ export const sessionAttachmentValueSchema = z.object({
   data: z.string(),
 }) satisfies z.ZodType<Wire<ResponseValue<'session.attachment'>>>
 
+/** session.prepareLocalVideo request payload. */
+export const sessionPrepareLocalVideoRequestSchema = z.object({
+  sessionId: sessionIdSchema,
+  turn: z.number().int().nonnegative(),
+  assistantSeq: z.number().int().nonnegative(),
+  path: z.string().min(1),
+}) satisfies z.ZodType<Wire<RequestPayload<'session.prepareLocalVideo'>>>
+
+/** session.prepareLocalVideo response value. */
+export const sessionPrepareLocalVideoValueSchema = z.object({
+  src: z.string().min(1),
+}) satisfies z.ZodType<Wire<ResponseValue<'session.prepareLocalVideo'>>>
+
 /** session.updateQueue request payload. */
 export const sessionUpdateQueueRequestSchema = z.object({
   sessionId: sessionIdSchema,

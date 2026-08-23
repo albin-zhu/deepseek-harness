@@ -4,19 +4,21 @@
  * cache frozen blocks as React elements; the rendered DOM is pinned
  * byte-for-byte by `tests/fixtures/markdown-dom` and must not drift.
  *
- * Untrusted-output policy (unchanged from the replaced pipeline): link and
- * image destinations pass a protocol allowlist, images additionally require
+ * Untrusted-output policy: link and image destinations pass a protocol
+ * allowlist, remote images and opted-in video previews additionally require
  * absolute HTTP(S), raw HTML renders as literal text (no HTML enters the
- * DOM), and KaTeX runs without trusted commands. Fragment-anchor URLs fail
- * the allowlist, so footnote references and back-references render as plain
- * text rather than in-page links.
+ * DOM), and KaTeX runs without trusted commands. Remote video previews use
+ * image syntax; owner-authorized local previews use complete inline-code
+ * tokens. Both stay inert while streaming. Fragment-anchor URLs fail the
+ * allowlist, so footnote references and back-references render as plain text
+ * rather than in-page links.
  *
  * Merge-extensible node unions fall through the documented default (render
  * nothing) rather than ending in assertNever: grammars registered elsewhere
  * may add node types this renderer has no mapping for.
  */
 
-import { Fragment, createElement } from 'react'
+import { Fragment, createElement, useEffect, useState } from 'react'
 import type { Key, ReactNode } from 'react'
 import clsx from 'clsx'
 import type * as Md from 'mdast'
@@ -52,7 +54,7 @@ function sanitizeUrl(url: string): string {
   }
 }
 
-function remoteImageUrl(url: string): string | undefined {
+function remoteMediaUrl(url: string): string | undefined {
   try {
     const protocol = new URL(url).protocol
     return protocol === 'http:' || protocol === 'https:' ? url : undefined
@@ -116,6 +118,20 @@ export interface MarkdownFileMentions {
 }
 
 /**
+ * Owner-authorized local-video preparation for complete inline-code tokens.
+ * The renderer supplies no path policy and uses only the returned browser URL.
+ */
+export interface MarkdownLocalVideos {
+  /**
+   * Prepare one authored inline-code token for browser playback.
+   * @param value - The complete token, exactly as rendered inside the code span.
+   * @param signal - Aborted when the token, resolver, or component becomes stale.
+   * @returns A playable URL, or undefined when the owner declines the token.
+   */
+  resolve(value: string, signal: AbortSignal): Promise<{ readonly src: string } | undefined>
+}
+
+/**
  * One render pass's state: immutable options and targets plus the footnote
  * numbering accumulated in document order while references render.
  */
@@ -128,7 +144,11 @@ export interface MarkdownRenderContext {
   readonly inBlockquote?: boolean
   /** Inline-code file mentions; absent wherever no opener vocabulary exists. */
   readonly fileMentions: MarkdownFileMentions | undefined
-  /** Inside an anchor's children: interactive mentions must not nest there. */
+  /** Owner-authorized local-video resolver; settled inline code only. */
+  readonly localVideos: MarkdownLocalVideos | undefined
+  /** Whether HTTP(S) image destinations with known video extensions may become players. */
+  readonly renderRemoteVideos: boolean
+  /** Inside an anchor's children: interactive mentions and video controls must not nest there. */
   readonly inLink?: boolean
   /** Reference targets visible to this pass. */
   readonly targets: ReferenceTargets
@@ -205,6 +225,49 @@ function renderChildren(
   return nodes.map((node, index) => renderNode(node, index, context))
 }
 
+function LocalVideo({ value, resolver, fallback }: {
+  readonly value: string
+  readonly resolver: MarkdownLocalVideos
+  readonly fallback: ReactNode
+}): ReactNode {
+  const [resolved, setResolved] = useState<{
+    readonly resolver: MarkdownLocalVideos
+    readonly value: string
+    readonly src: string
+  } | undefined>()
+  useEffect(() => {
+    const controller = new AbortController()
+    void resolver.resolve(value, controller.signal).then(
+      (result) => {
+        if (!controller.signal.aborted && result !== undefined) {
+          setResolved({ resolver, value, src: result.src })
+        }
+      },
+      () => {
+        // Preparation failures leave the authored token as inert code.
+      },
+    )
+    return () => { controller.abort() }
+  }, [resolver, value])
+  const src = resolved?.resolver === resolver && resolved.value === value
+    ? resolved.src
+    : undefined
+  if (src === undefined) return fallback
+  return (
+    <video
+      className={css.video}
+      src={src}
+      controls
+      preload="metadata"
+      playsInline
+      aria-label={value}
+      onError={() => { setResolved(undefined) }}
+    >
+      {value}
+    </video>
+  )
+}
+
 function renderNode(node: Md.RootContent, key: Key, context: MarkdownRenderContext): ReactNode {
   switch (node.type) {
     case 'text':
@@ -247,8 +310,9 @@ function renderNode(node: Md.RootContent, key: Key, context: MarkdownRenderConte
       // file; the resolver, not this renderer, decides what names a file.
       // Inside an anchor the token stays inert — a button cannot nest there.
       const mention = context.inLink === true ? undefined : context.fileMentions?.resolve(value)
-      if (mention !== undefined) {
-        return (
+      const fallback = mention === undefined
+        ? <code key={key}>{value}</code>
+        : (
           <code key={key}>
             <button
               type="button"
@@ -261,8 +325,17 @@ function renderNode(node: Md.RootContent, key: Key, context: MarkdownRenderConte
             </button>
           </code>
         )
+      if (context.streaming || context.inLink === true || context.localVideos === undefined) {
+        return fallback
       }
-      return <code key={key}>{value}</code>
+      return (
+        <LocalVideo
+          key={key}
+          value={value}
+          resolver={context.localVideos}
+          fallback={fallback}
+        />
+      )
     }
     case 'html':
       // No HTML parser enters the pipeline: raw HTML stays literal text.
@@ -285,7 +358,7 @@ function renderNode(node: Md.RootContent, key: Key, context: MarkdownRenderConte
     case 'linkReference':
       return renderLinkReference(node, key, context)
     case 'image':
-      return renderImage(node.url, node.alt ?? '', key)
+      return renderImage(node.url, node.alt ?? '', key, context)
     case 'imageReference':
       return renderImageReference(node, key, context)
     case 'footnoteReference':
@@ -489,16 +562,46 @@ function inlineCodeHttpUrl(value: string): string | undefined {
   }
 }
 
-function renderImage(url: string, alt: string, key: Key): ReactNode {
-  const imageSrc = remoteImageUrl(sanitizeUrl(normalizeUri(url)))
-  if (imageSrc === undefined) {
+const VIDEO_PATH_PATTERN = /\.(?:m4v|mov|mp4|ogv|webm)$/i
+
+function videoUrl(url: string): string | undefined {
+  return VIDEO_PATH_PATTERN.test(new URL(url).pathname) ? url : undefined
+}
+
+function renderImage(
+  url: string,
+  alt: string,
+  key: Key,
+  context: MarkdownRenderContext,
+): ReactNode {
+  const mediaUrl = remoteMediaUrl(sanitizeUrl(normalizeUri(url)))
+  if (mediaUrl === undefined) {
     return <span key={key} className={css.imageAlt}>{alt}</span>
+  }
+  const remoteVideo = context.renderRemoteVideos ? videoUrl(mediaUrl) : undefined
+  if (remoteVideo !== undefined) {
+    if (context.streaming || context.inLink) {
+      return <span key={key} className={css.imageAlt}>{alt}</span>
+    }
+    return (
+      <video
+        key={key}
+        className={css.video}
+        src={remoteVideo}
+        controls
+        preload="metadata"
+        playsInline
+        aria-label={alt === '' ? undefined : alt}
+      >
+        {alt}
+      </video>
+    )
   }
   return (
     <img
       key={key}
       className={css.image}
-      src={imageSrc}
+      src={mediaUrl}
       alt={alt}
       loading="lazy"
       decoding="async"
@@ -537,7 +640,7 @@ function renderImageReference(
 ): ReactNode {
   const definition = context.targets.definitions.get(node.identifier.toUpperCase())
   if (definition === undefined) return `![${node.alt ?? ''}${referenceSuffix(node)}`
-  return renderImage(definition.url, node.alt ?? '', key)
+  return renderImage(definition.url, node.alt ?? '', key, context)
 }
 
 function renderFootnoteReference(

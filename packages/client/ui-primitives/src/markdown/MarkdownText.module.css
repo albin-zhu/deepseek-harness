@@ -281,6 +281,18 @@
   object-fit: contain;
 }
 
+.video {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  height: auto;
+  max-height: 480px;
+  margin: 0;
+  border-radius: 8px;
+  background: #000;
+  object-fit: contain;
+}
+
 /* Inline file mention: the same link language this sheet gives anchors (and
    thereby URL-promoted inline code) — link-blue at rest, underline only on
    hover/focus. An underline at rest reads badly inside the code chip, where

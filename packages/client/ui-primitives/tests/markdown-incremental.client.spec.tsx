@@ -113,6 +113,50 @@ describe('incremental streaming rendering', () => {
     live.unmount()
     settled.unmount()
   })
+
+  it('settles an opted-in video description into a player', () => {
+    const doc = [
+      '![Demo video](https://media.example.com/demo.webm)',
+      '',
+      'Second.',
+      '',
+      'Third.',
+      '',
+      'Fourth.',
+    ].join('\n')
+    const live = render(<MarkdownText text={doc} streaming renderRemoteVideos />)
+    expect(live.container.querySelector('video')).toBeNull()
+    expect(live.container.querySelector('img')).toBeNull()
+    expect(live.container.textContent).toContain('Demo video')
+
+    live.rerender(<MarkdownText text={doc} renderRemoteVideos />)
+    expect(live.container.querySelector('video')?.getAttribute('src')).toBe(
+      'https://media.example.com/demo.webm',
+    )
+    live.unmount()
+  })
+
+  it('resets the streaming cache when the remote-video policy changes', () => {
+    const doc = [
+      '![Demo video](https://media.example.com/demo.webm)',
+      '',
+      'Second.',
+      '',
+      'Third.',
+      '',
+      'Fourth.',
+    ].join('\n')
+    const live = render(<MarkdownText text={doc} streaming />)
+    expect(live.container.querySelector('img')?.getAttribute('src')).toBe(
+      'https://media.example.com/demo.webm',
+    )
+
+    live.rerender(<MarkdownText text={doc} streaming renderRemoteVideos />)
+    expect(live.container.querySelector('img')).toBeNull()
+    expect(live.container.querySelector('video')).toBeNull()
+    expect(live.container.textContent).toContain('Demo video')
+    live.unmount()
+  })
 })
 
 describe('incremental parsing is actually in effect', () => {

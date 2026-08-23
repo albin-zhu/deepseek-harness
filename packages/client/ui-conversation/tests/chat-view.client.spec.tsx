@@ -17,7 +17,8 @@ import {
 } from '@deepseek-ai/dsh-client-runtime/client'
 import { RpcId } from '@deepseek-ai/dsh-client-connection/client'
 import type {
-  ChatNode, ChatNodeOwnerProps, ChatNodeViewProps, ChatViewSlotProps, SelectionTarget, UseChatNodeTurnData,
+  ChatNode, ChatNodeOwnerProps, ChatNodeViewProps, ChatViewSlotProps, LocalVideoPreparation,
+  SelectionTarget, UseChatNodeTurnData,
 } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import { zh as commonZh } from '@deepseek-ai/dsh-client-locale/src/locales/zh.ts'
@@ -364,6 +365,90 @@ describe('Chat node rendering', () => {
     fireEvent.click(mention)
     // The vocabulary was built from the closing message's own owner currency.
     expect(h.openFile).toHaveBeenCalledWith('for-seq-4/site/report.html')
+  })
+
+  it('previews videos only in the settled closing Assistant answer', async () => {
+    const windowsPath = String.raw`D:\ComfyUI\output\doubao wise.MP4`
+    const uncPath = String.raw`\\server\share\clip.m4v`
+    const intermediatePath = '/tmp/intermediate.mp4'
+    const reasoningPath = '/tmp/reasoning.mp4'
+    const intermediateRemote = 'https://media.example.com/intermediate.mp4'
+    const reasoningRemote = 'https://media.example.com/reasoning.mp4'
+    const finalRemote = 'https://media.example.com/final.webm'
+    const text = [
+      `![Final video](${finalRemote})`,
+      `\`${windowsPath}\``,
+      '`/tmp/final.webm`',
+      '`relative/clip.mov`',
+      `\`${uncPath}\``,
+      '`/tmp/refused.ogv`',
+      '`https://media.example.com/remote.mp4`',
+      '`file:///tmp/file.mp4`',
+      '`data:text/plain,clip.mp4`',
+      '`custom:clip.webm`',
+      '`C:drive-relative.mp4`',
+      '`clip.avi`',
+      '[linked `/tmp/linked.mp4`](https://example.com/doc)',
+      'ordinary /tmp/plain.mp4',
+      '```text',
+      '/tmp/fenced.mp4',
+      '```',
+    ].join('\n\n')
+    const closing: AssistantMessageNode = {
+      ...assistant(4, text),
+      blocks: [
+        {
+          kind: 'reasoning',
+          text: `![Reasoning video](${reasoningRemote})\n\n\`${reasoningPath}\``,
+        },
+        { kind: 'text', text },
+      ],
+    }
+    const h = makeHarness({
+      nodes: [
+        assistant(2, `![Intermediate video](${intermediateRemote})\n\n\`${intermediatePath}\``),
+        toolResult(3, 'inspect'),
+        closing,
+        { ...assistant(5, '`/tmp/interrupted.mp4`', 2), interrupted: true },
+      ],
+      turnEnds: new Map([[1, 4]]),
+      partial: { turn: 3, step: 1, blocks: [{ kind: 'text', text: '`/tmp/running.mp4`' }] },
+    })
+    const prepare = vi.fn(async (request: LocalVideoPreparation, _signal: AbortSignal) => (
+      request.path === '/tmp/refused.ogv'
+        ? undefined
+        : { src: `/prepared/${encodeURIComponent(request.path)}` }
+    ))
+    h.props.prepareLocalVideo = prepare
+    const view = render(<h.ChatView {...h.props} />)
+
+    await waitFor(() => { expect(prepare).toHaveBeenCalledTimes(5) })
+    expect(prepare.mock.calls.map(([request]) => request)).toEqual([
+      { turn: 1, assistantSeq: 4, path: windowsPath },
+      { turn: 1, assistantSeq: 4, path: '/tmp/final.webm' },
+      { turn: 1, assistantSeq: 4, path: 'relative/clip.mov' },
+      { turn: 1, assistantSeq: 4, path: uncPath },
+      { turn: 1, assistantSeq: 4, path: '/tmp/refused.ogv' },
+    ])
+    expect(prepare.mock.calls.every(([, signal]) => signal instanceof AbortSignal)).toBe(true)
+    await waitFor(() => { expect(view.container.querySelectorAll('video')).toHaveLength(5) })
+    expect([...view.container.querySelectorAll('video')].map(video => video.getAttribute('aria-label')))
+      .toEqual(['Final video', windowsPath, '/tmp/final.webm', 'relative/clip.mov', uncPath])
+    expect(prepare.mock.calls.some(([request]) => (
+      request.path === intermediatePath || request.path === reasoningPath
+    ))).toBe(false)
+    expect(screen.getByText('/tmp/refused.ogv').closest('code')).not.toBeNull()
+    expect(screen.getByText('/tmp/interrupted.mp4').closest('code')).not.toBeNull()
+    expect(screen.getByText('/tmp/running.mp4').closest('code')).not.toBeNull()
+    expect(screen.getByText('https://media.example.com/remote.mp4').closest('a')).not.toBeNull()
+    const think = screen.getByText('Think').closest('[data-variant="think"]')
+    expect(think).not.toBeNull()
+    fireEvent.click(screen.getByText('Think'))
+    expect(think?.textContent).toContain(reasoningRemote)
+    expect(think?.textContent).toContain(reasoningPath)
+    expect(think?.querySelector('video')).toBeNull()
+    expect(prepare).toHaveBeenCalledTimes(5)
+    expect(view.container.querySelectorAll('video')).toHaveLength(5)
   })
 
   it('formatRunDuration localizes units and floors partial seconds', () => {

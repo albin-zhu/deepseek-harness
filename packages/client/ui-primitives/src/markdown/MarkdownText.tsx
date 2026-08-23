@@ -19,17 +19,21 @@ import {
   collectReferenceTargets, createReferenceTargets, renderBlocks, renderFootnoteSection,
   wrapBlockChildren,
 } from './render.tsx'
-import type { MarkdownCodeLabels, MarkdownFileMentions, MarkdownRenderContext, ReferenceTargets } from './render.tsx'
+import type {
+  MarkdownCodeLabels, MarkdownFileMentions, MarkdownLocalVideos, MarkdownRenderContext, ReferenceTargets,
+} from './render.tsx'
 import 'katex/dist/katex.min.css'
 import css from './MarkdownText.module.css'
 
-export type { MarkdownCodeLabels, MarkdownFileMentions } from './render.tsx'
+export type { MarkdownCodeLabels, MarkdownFileMentions, MarkdownLocalVideos } from './render.tsx'
 
 /** One settled full render: parse with math, resolve references, append the footnote section. */
 function renderSettled(
   text: string,
   codeLabels: MarkdownCodeLabels | undefined,
   fileMentions: MarkdownFileMentions | undefined,
+  localVideos: MarkdownLocalVideos | undefined,
+  renderRemoteVideos: boolean,
 ): ReactNode[] {
   const root = parseGfmWithMath(text)
   const targets = createReferenceTargets()
@@ -38,6 +42,8 @@ function renderSettled(
     streaming: false,
     codeLabels,
     fileMentions,
+    localVideos,
+    renderRemoteVideos,
     targets,
     footnoteOrder: [],
     footnoteCounts: new Map(),
@@ -67,8 +73,14 @@ class StreamingRenderer {
   private lastText: string | null = null
   private lastRendered: ReactNode[] = []
 
-  /** @param codeLabels - Fence copy labels baked into cached elements; the owner replaces the renderer when they change. */
-  constructor(private readonly codeLabels: MarkdownCodeLabels | undefined) {}
+  /**
+   * @param codeLabels - Fence copy labels baked into cached elements; the owner replaces the renderer when they change.
+   * @param renderRemoteVideos - Whether video-looking image destinations stay inert until finalization.
+   */
+  constructor(
+    private readonly codeLabels: MarkdownCodeLabels | undefined,
+    private readonly renderRemoteVideos: boolean,
+  ) {}
 
   /**
    * Render the current accumulated text. Idempotent per text value, so React
@@ -102,6 +114,8 @@ class StreamingRenderer {
         streaming: true,
         codeLabels: this.codeLabels,
         fileMentions: undefined,
+        localVideos: undefined,
+        renderRemoteVideos: this.renderRemoteVideos,
         targets: frameTargets,
         footnoteOrder: this.frozenFootnoteOrder,
         footnoteCounts: this.frozenFootnoteCounts,
@@ -120,6 +134,8 @@ class StreamingRenderer {
       streaming: true,
       codeLabels: this.codeLabels,
       fileMentions: undefined,
+      localVideos: undefined,
+      renderRemoteVideos: this.renderRemoteVideos,
       targets: frameTargets,
       footnoteOrder: [...this.frozenFootnoteOrder],
       footnoteCounts: new Map(this.frozenFootnoteCounts),
@@ -148,29 +164,44 @@ class StreamingRenderer {
  * links inline-code tokens its resolver recognizes as real files; this is
  * the single streaming gate — it applies to settled renders only, because a
  * streaming message's vocabulary is not final and frozen cached elements
- * must not bake in handlers that could go stale.
+ * must not bake in handlers that could go stale. `localVideos` lets an owner
+ * asynchronously authorize complete inline-code tokens after finalization;
+ * declined or failed preparations stay code. `renderRemoteVideos`
+ * recognizes absolute HTTP(S) video URLs written with image syntax; it is
+ * opt-in and produces players only after finalization.
  * @returns A GFM document with TeX math rendered through KaTeX; raw HTML,
  * relative links, and unsafe protocols are disabled, while absolute HTTP(S)
- * images render directly.
+ * images render directly. Owner-authorized local videos and opted-in remote
+ * videos render with native controls after finalization.
  */
-export const MarkdownText = memo(function MarkdownText({ text, streaming = false, codeLabels, fileMentions }: {
+export const MarkdownText = memo(function MarkdownText({
+  text, streaming = false, codeLabels, fileMentions, localVideos, renderRemoteVideos = false,
+}: {
   text: string
   streaming?: boolean
   codeLabels?: MarkdownCodeLabels | undefined
   fileMentions?: MarkdownFileMentions | undefined
+  localVideos?: MarkdownLocalVideos | undefined
+  renderRemoteVideos?: boolean | undefined
 }) {
   const streamRef = useRef<StreamingRenderer | null>(null)
   const streamLabelsRef = useRef<MarkdownCodeLabels | undefined>(codeLabels)
+  const streamVideosRef = useRef(renderRemoteVideos)
   const children = useMemo(() => {
     if (!streaming) {
       streamRef.current = null
-      return renderSettled(text, codeLabels, fileMentions)
+      return renderSettled(text, codeLabels, fileMentions, localVideos, renderRemoteVideos)
     }
-    if (streamRef.current === null || streamLabelsRef.current !== codeLabels) {
-      streamRef.current = new StreamingRenderer(codeLabels)
+    if (
+      streamRef.current === null
+      || streamLabelsRef.current !== codeLabels
+      || streamVideosRef.current !== renderRemoteVideos
+    ) {
+      streamRef.current = new StreamingRenderer(codeLabels, renderRemoteVideos)
       streamLabelsRef.current = codeLabels
+      streamVideosRef.current = renderRemoteVideos
     }
     return streamRef.current.render(text)
-  }, [text, streaming, codeLabels, fileMentions])
+  }, [text, streaming, codeLabels, fileMentions, localVideos, renderRemoteVideos])
   return <div className={css.markdown}>{children}</div>
 })

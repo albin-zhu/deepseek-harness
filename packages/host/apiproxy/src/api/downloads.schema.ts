@@ -24,3 +24,8 @@ export const sessionLogQuerySchema = z
     sessionId: query.sessionId,
     ...(query.includeDescendants === 'true' ? { includeDescendants: true } : {}),
   })) satisfies z.ZodType<Parameters<DownloadsApi['sessionLog']>[0]>
+
+/** session.video query params; the token is an opaque UUID minted by the Host. */
+export const sessionVideoQuerySchema = z.object({
+  token: z.uuid(),
+}) satisfies z.ZodType<Pick<Parameters<DownloadsApi['sessionVideo']>[0], 'token'>>

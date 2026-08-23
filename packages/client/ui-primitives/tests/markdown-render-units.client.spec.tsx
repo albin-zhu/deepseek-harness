@@ -21,6 +21,8 @@ function makeContext(): MarkdownRenderContext {
     streaming: false,
     codeLabels: undefined,
     fileMentions: undefined,
+    localVideos: undefined,
+    renderRemoteVideos: false,
     targets: createReferenceTargets(),
     footnoteOrder: [],
     footnoteCounts: new Map(),

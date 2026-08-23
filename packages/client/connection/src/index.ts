@@ -107,6 +107,10 @@ const PRIVILEGED_METHODS = new Set([
   'agentPreset.remove',
   'host.pickDirectory',
   'host.openPath',
+  // Both halves of local-video access stay loopback-only: preparation reads
+  // host filesystem metadata, and the GET route streams host file bytes.
+  'session.prepareLocalVideo',
+  'session.video',
   'settings.describe',
   'settings.openDocument',
   'settings.update',

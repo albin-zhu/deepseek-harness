@@ -12,7 +12,7 @@ assistant Markdown 可以使用标准图片语法引用图表和截图，但 Web
 
 `MarkdownText` 将绝对 HTTP(S) 图片目标地址渲染为延迟加载的响应式 `<img>` 元素，并使用异步解码与 `referrerPolicy="no-referrer"`。相对路径、绝对本地路径、`file:` URL 与不支持的协议继续沿用现有的替代文本回退。原始 HTML 保持禁用，因此 assistant 无法通过手写 `<img>` 绕过 Markdown 图片组件。
 
-图片组件复用渲染器的绝对 URL 策略，不新增主机代理、本地文件路由、Session 依赖、净化器或图片抓取器。已完成的历史消息、流式输出、被中断的部分输出以及其他所有 `MarkdownText` 消费方均获得同一行为。
+图片组件复用渲染器的绝对 URL 策略，不新增主机代理、本地文件路由、Session 依赖、净化器或图片抓取器。已完成的历史消息、流式输出、被中断的部分输出以及所有 `MarkdownText` 消费方默认均获得这一图片行为。Assistant 聊天会显式地把采用图片语法且带受支持视频扩展名的目标地址交给单独的[远程视频预览策略](2026-08-23-web-remote-markdown-video-previews.zh.md)处理。
 
 ## 考虑过的替代方案
 

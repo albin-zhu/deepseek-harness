@@ -66,11 +66,14 @@ const LAYOUT_CHILDREN = {
   'details': { kind: 'single', scope: 'session' },
 } as const
 
-async function bench(nodes: ToolResultNode[]) {
+async function bench(nodes: ToolResultNode[], prepareLocalVideo?: ReturnType<typeof vi.fn>) {
   const runtime = await SlotTestRuntime.create()
   runtime.provide('connection', {
-    api: { settings: {} },
-    isLoopback: false,
+    api: {
+      settings: {},
+      ...(prepareLocalVideo === undefined ? {} : { sessions: { prepareLocalVideo } }),
+    },
+    isLoopback: prepareLocalVideo !== undefined,
     hostDescription: { getSnapshot: () => undefined, subscribe: () => () => {} },
   })
   // ui-theme's Appearance row binds a durable scope through these two.
@@ -154,6 +157,43 @@ describe('terminal card assembly', () => {
     await waitFor(() => {
       expect(fallback!.querySelector('[data-terminal]')).not.toBeNull()
     })
+    await runtime.dispose()
+  })
+
+  it('keeps video-looking Tool call and result text inert', async () => {
+    const callPath = '/tmp/tool-call.mp4'
+    const resultPath = '/tmp/tool-result.mp4'
+    const remoteMarkdown = '![tool remote](https://media.example.com/tool-result.mp4)'
+    const output = `${resultPath}\n${remoteMarkdown}\n`
+    const prepareRpc = vi.fn(async () => ({
+      rpcId: 'unexpected-video',
+      result: { ok: true, value: { src: '/api/session.video?token=unexpected' } },
+    }))
+    const runtime = await bench([
+      bashResult(3, 'c-video-text', {
+        call: {
+          name: 'bash',
+          argsRaw: JSON.stringify({ command: `cat ${callPath}`, description: callPath }),
+        },
+        content: [{ type: 'text', text: output }],
+        callView: { card: 'terminal', title: `cat ${callPath}`, description: callPath },
+        resultView: { card: 'terminal', output, exitCode: 0 },
+      }),
+    ], prepareRpc)
+    const view = runtime.renderRoot()
+    const row = view.container.querySelector('[data-sample="bash"]')
+
+    expect(row?.textContent).toContain(callPath)
+    expect(view.container.querySelector('video')).toBeNull()
+    expect(prepareRpc).not.toHaveBeenCalled()
+    fireEvent.click(row!)
+    await waitFor(() => {
+      const terminal = row?.parentElement?.querySelector('[data-terminal]')
+      expect(terminal?.textContent).toContain(resultPath)
+      expect(terminal?.textContent).toContain(remoteMarkdown)
+    })
+    expect(view.container.querySelector('video')).toBeNull()
+    expect(prepareRpc).not.toHaveBeenCalled()
     await runtime.dispose()
   })
 })

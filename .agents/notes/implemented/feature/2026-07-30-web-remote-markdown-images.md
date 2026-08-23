@@ -12,7 +12,7 @@ Assistant Markdown can name diagrams and screenshots with standard image syntax,
 
 `MarkdownText` renders absolute HTTP(S) image destinations as lazy, responsive `<img>` elements with asynchronous decoding and `referrerPolicy="no-referrer"`. Relative paths, absolute local paths, `file:` URLs, and unsupported schemes retain the existing alt-text fallback. Raw HTML stays disabled, so an assistant cannot bypass the Markdown image component with a hand-authored `<img>`.
 
-The image component reuses the renderer's absolute-URL policy without adding a host proxy, local-file route, Session dependency, sanitizer, or image fetcher. Finalized history, streaming output, interrupted partials, and every other `MarkdownText` consumer receive the same behavior.
+The image component reuses the renderer's absolute-URL policy without adding a host proxy, local-file route, Session dependency, sanitizer, or image fetcher. Finalized history, streaming output, interrupted partials, and every `MarkdownText` consumer receive this image behavior by default. Assistant chat explicitly routes image-syntax destinations with supported video extensions through the separate [remote video preview policy](2026-08-23-web-remote-markdown-video-previews.md).
 
 ## Alternatives considered
 

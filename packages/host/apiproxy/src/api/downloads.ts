@@ -22,4 +22,15 @@ export interface DownloadsApi {
     request: { sessionId: SessionId; includeDescendants?: boolean },
     signal: AbortSignal,
   ): Promise<Response>
+
+  /**
+   * Serves one previously authorized local video, with single-range support.
+   * @param request - opaque token plus range and HEAD facts projected by the carrier.
+   * @param signal - cancellation for open, verification, and streaming.
+   * @returns a full/range response without disclosing the local path.
+   */
+  sessionVideo(
+    request: { token: string; range?: string; head?: boolean },
+    signal: AbortSignal,
+  ): Promise<Response>
 }

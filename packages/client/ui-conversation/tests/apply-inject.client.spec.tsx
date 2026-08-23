@@ -45,9 +45,9 @@ function sessionFakeFor() {
   } satisfies SessionBehaviorOverrides
 }
 
-async function bench() {
+async function bench(connection: object = { api: { settings: {} }, isLoopback: false }) {
   const runtime = await SlotTestRuntime.create()
-  runtime.provide('connection', { api: { settings: {} }, isLoopback: false })
+  runtime.provide('connection', connection)
   // The plugin injects both; these specs exercise no settings path.
   runtime.provide('remote', { $on: () => () => {} })
   runtime.provide('settingsScope', { bind: () => stubSettingsScope().scope } as never)
@@ -138,6 +138,7 @@ describe('conversation slot inject API', () => {
     expect(injected.views.list().map(v => v.id)).toEqual(['chat'])
 
     const chatView = b.chatViewApi(ROOT)
+    expect(chatView.injected.prepareLocalVideo).toBeUndefined()
     chatView.injected.loadOlder()
     expect(b.sessionFake.loadOlder).toHaveBeenCalledTimes(1)
     chatView.injected.forkAt(17)
@@ -248,6 +249,34 @@ describe('conversation slot inject API', () => {
     b.runtime.workspaces.stub('openPath', () => Promise.reject(new Error('xdg-open is not available')))
     const { injected } = b.chatViewApi(ROOT)
     await expect(injected.openFile('src/a.ts')).rejects.toThrow('xdg-open is not available')
+    await b.runtime.dispose()
+  })
+
+  it('prepares local videos only on loopback and maps business errors to a declined preview', async () => {
+    const prepareRpc = vi.fn()
+      .mockResolvedValueOnce({
+        rpcId: 'video-ok',
+        result: { ok: true, value: { src: '/api/session.video?token=ready' } },
+      })
+      .mockResolvedValueOnce({
+        rpcId: 'video-failed',
+        result: { ok: false, error: { code: 'invalid-request', message: 'refused', details: {} } },
+      })
+    const b = await bench({
+      api: { settings: {}, sessions: { prepareLocalVideo: prepareRpc } },
+      isLoopback: true,
+    })
+    const prepare = b.chatViewApi(ROOT).injected.prepareLocalVideo
+    expect(prepare).toBeTypeOf('function')
+    const signal = new AbortController().signal
+    const request = { turn: 3, assistantSeq: 19, path: String.raw`D:\videos\clip.mp4` }
+
+    await expect(prepare!(request, signal)).resolves.toEqual({
+      src: '/api/session.video?token=ready',
+    })
+    await expect(prepare!(request, signal)).resolves.toBeUndefined()
+    expect(prepareRpc).toHaveBeenNthCalledWith(1, { sessionId: ROOT, ...request }, signal)
+    expect(prepareRpc).toHaveBeenNthCalledWith(2, { sessionId: ROOT, ...request }, signal)
     await b.runtime.dispose()
   })
 

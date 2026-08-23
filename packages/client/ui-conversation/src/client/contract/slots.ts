@@ -57,6 +57,26 @@ export interface MessageImagesOwnerProps {
 /** Slot-backed renderer used by chat nodes without importing an attachment implementation. */
 export type RenderMessageImages = (owner: Omit<MessageImagesOwnerProps, 'loadImage'>) => ReactNode
 
+/** Durable Assistant identity and authored path sent to local-video preparation. */
+export interface LocalVideoPreparation {
+  /** Owning Turn number. */
+  readonly turn: number
+  /** Durable `assistant/message` sequence number. */
+  readonly assistantSeq: number
+  /** Complete inline-code token accepted by the conversation path policy. */
+  readonly path: string
+}
+
+/** Owner callback that authorizes one local path for browser playback. */
+export interface PrepareLocalVideo {
+  /**
+   * @param request - Durable Assistant identity plus authored path.
+   * @param signal - Cancellation for a stale inline-code preview.
+   * @returns A browser-playable URL, or undefined when preparation is declined.
+   */
+  (request: LocalVideoPreparation, signal: AbortSignal): Promise<{ readonly src: string } | undefined>
+}
+
 declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface SlotMap {
     /**
@@ -424,6 +444,8 @@ export interface ChatNodeOwnerProps {
   /** Render a historical image group through the attachment slot. */
   renderMessageImages: RenderMessageImages
   fileMentions: (owner: TurnTailOwnerProps) => MarkdownFileMentions | undefined
+  /** Loopback-only local-video preparation; absent for remote web clients. */
+  prepareLocalVideo?: PrepareLocalVideo | undefined
 }
 
 /** Full props of one registered keyed Chat business renderer. */
@@ -782,6 +804,8 @@ export interface ChatViewInjected {
    * absent or the turn produced nothing worth linking.
    */
   fileMentions: (owner: TurnTailOwnerProps) => MarkdownFileMentions | undefined
+  /** Prepare a settled durable Assistant's accepted local-video path on loopback. */
+  prepareLocalVideo?: PrepareLocalVideo | undefined
 }
 
 /** Full chat-view component props: runtime & its Tool/command/tail render shares & store & injected & locale seat. */

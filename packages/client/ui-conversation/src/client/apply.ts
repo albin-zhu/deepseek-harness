@@ -1,5 +1,6 @@
 /** Registers the conversation components, shared store, and service callbacks. */
 import type { Context } from '@deepseek-ai/cordis'
+import type { ConnectionHandle } from '@deepseek-ai/dsh-client-connection/client'
 import { resolveSlotLabel, type BoundActions } from '@deepseek-ai/dsh-client-ui-slots'
 import {
   resolveWorkspacePath, type ISessions, type SessionId,
@@ -117,6 +118,7 @@ export function apply(ctx: Context): void {
   const workspaces = ctx.workspaces
   const layout = ctx.layout
   const slots = ctx.slots
+  const connection = ctx.get('connection') as ConnectionHandle
 
   registerConversationNodes(ctx)
   registerChatNodeRenderers(ctx)
@@ -391,12 +393,22 @@ export function apply(ctx: Context): void {
     inject: (sessionId: SessionId, actions: BoundActions<typeof chatStore>): ChatViewInjected => {
       const conversation = concreteConversation(ctx)
       const scoped = scopedConversation(sessions, sessionId)
+      const prepareLocalVideo: ChatViewInjected['prepareLocalVideo'] = connection.isLoopback
+        ? async (request, signal) => {
+          const response = await connection.api.sessions.prepareLocalVideo(
+            { sessionId, ...request },
+            signal,
+          )
+          return response.result.ok ? response.result.value : undefined
+        }
+        : undefined
       return {
         openDetails: (target) => {
           actions.select(target)
           layout.openDetails()
         },
         fileMentions: owner => ctx.get('chatFileMentions')?.forClosing(owner),
+        prepareLocalVideo,
         openFile: (path) => {
           const cwd = sessions.list.getSnapshot().byId[sessionId]?.cwd
           return workspaces.openPath(resolveWorkspacePath(cwd, path))

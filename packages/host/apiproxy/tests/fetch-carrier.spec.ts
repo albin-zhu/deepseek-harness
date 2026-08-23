@@ -102,6 +102,12 @@ function fakeApi(overrides: Partial<{ muxFrames: MuxFrame[]; hostFrames: HostFra
           result: { ok: true, value: { attachment: { attachmentId: 'a' as never, mediaType: 'image/png' as const, bytes: 1, width: 1, height: 1 }, data: 'AA==' } },
         }
       },
+      async prepareLocalVideo(request) {
+        return {
+          rpcId: request.rpcId,
+          result: { ok: true, value: { src: '/api/session.video?token=00000000-0000-4000-8000-000000000000' } },
+        }
+      },
       async updateQueue(request) {
         return { rpcId: request.rpcId, result: { ok: true, value: { accepted: true as const } } }
       },
@@ -290,6 +296,9 @@ function fakeApi(overrides: Partial<{ muxFrames: MuxFrame[]; hostFrames: HostFra
       return message.rpcId === 'known' ? { accepted: true } : { accepted: false, reason: 'not-pending' }
     },
     downloads: {
+      async sessionVideo() {
+        return new Response('video-stub', { status: 404 })
+      },
       async sessionLog() {
         return new Response('stub', { status: 404 })
       },
@@ -358,6 +367,15 @@ describe('unary round trip (handler ⇄ client, no network)', () => {
     expect(renamed.result).toMatchObject({ ok: true, value: { title: 'named', seq: 0 } })
     expect((await c.sessions.prompt({ sessionId: 's' as never, mode: 'queue', content: [{ type: 'text', text: 'x' }] })).result.ok).toBe(true)
     expect((await c.sessions.attachment({ sessionId: 's' as never, attachmentId: 'a' as never })).result.ok).toBe(true)
+    expect((await c.sessions.prepareLocalVideo({
+      sessionId: 's' as never,
+      turn: 4,
+      assistantSeq: 12,
+      path: '/tmp/clip.mp4',
+    })).result).toEqual({
+      ok: true,
+      value: { src: '/api/session.video?token=00000000-0000-4000-8000-000000000000' },
+    })
     expect((await c.sessions.updateQueue({
       sessionId: 's' as never,
       itemId: 'item-1' as never,
@@ -643,6 +661,34 @@ describe('handler carrier-layer statuses', () => {
     const body = JSON.stringify({ type: 'client-request', rpcId: 'r-12', method: 'session.list', payload: {} })
     const response = await handler.fetch('http://x/api/session.list', { method: 'POST', headers: { 'content-type': 'application/json' }, body })
     expect(response.status).toBe(200)
+  })
+
+  it('projects session.video token, Range, and HEAD into the download method', async () => {
+    const api = fakeApi()
+    const served = vi.fn(async (
+      request: { token: string; range?: string; head?: boolean },
+    ) => new Response(request.head === true ? null : 'video', { status: request.range === undefined ? 200 : 206 }))
+    api.downloads.sessionVideo = served
+    const localHandler = toFetchHandler(api)
+    const token = '123e4567-e89b-42d3-a456-426614174000'
+
+    const get = await localHandler.fetch(new Request(
+      `http://x/api/session.video?token=${token}`,
+      { headers: { range: 'bytes=1-3' } },
+    ))
+    expect(get.status).toBe(206)
+    expect(await get.text()).toBe('video')
+    expect(served.mock.calls[0]?.[0]).toEqual({ token, range: 'bytes=1-3' })
+
+    const head = await localHandler.fetch(new Request(
+      `http://x/api/session.video?token=${token}`,
+      { method: 'HEAD' },
+    ))
+    expect(head.status).toBe(200)
+    expect(served.mock.calls[1]?.[0]).toEqual({ token, head: true })
+
+    const invalid = await localHandler.fetch(new Request('http://x/api/session.video?token=not-a-uuid'))
+    expect(invalid.status).toBe(400)
   })
 })
 

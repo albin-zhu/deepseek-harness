@@ -1,11 +1,21 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { JsonBlock, MarkdownText, MessageText } from '@deepseek-ai/dsh-client-ui-primitives'
 import { cjkFriendlyStrong } from '../src/markdown/cjkFriendlyStrong.ts'
 import { mathCompatibility } from '../src/markdown/mathCompatibility.ts'
 
 afterEach(cleanup)
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  let reject!: (error: unknown) => void
+  const promise = new Promise<T>((accept, decline) => {
+    resolve = accept
+    reject = decline
+  })
+  return { promise, resolve, reject }
+}
 
 describe('MessageText', () => {
   it('renders the text verbatim', () => {
@@ -191,6 +201,97 @@ describe('MarkdownText', () => {
     expect(streamed.container.querySelector('button')).toBeNull()
   })
 
+  it('prepares complete settled inline-code tokens and restores code after a media error', async () => {
+    const path = String.raw`D:\ComfyUI\output\doubao wise.MP4`
+    const linkedPath = String.raw`D:\ComfyUI\output\linked.webm`
+    const gate = deferred<{ readonly src: string } | undefined>()
+    const localVideos = {
+      resolve: vi.fn((value: string) => value === path ? gate.promise : Promise.resolve(undefined)),
+    }
+    const source = [
+      `\`${path}\``,
+      '`https://media.example.com/remote.mp4`',
+      `[linked \`${linkedPath}\`](https://example.com/doc)`,
+      'ordinary /tmp/plain.mov',
+      '```text',
+      '/tmp/fenced.ogv',
+      '```',
+    ].join('\n\n')
+    const view = render(<MarkdownText text={source} localVideos={localVideos} />)
+
+    expect(view.container.querySelector('video')).toBeNull()
+    expect(screen.getByText(path).closest('code')).not.toBeNull()
+    expect(localVideos.resolve).toHaveBeenCalledTimes(1)
+    expect(localVideos.resolve).toHaveBeenCalledWith(path, expect.any(AbortSignal))
+    expect(screen.getByText('https://media.example.com/remote.mp4').closest('a')).not.toBeNull()
+    expect(screen.getByText(linkedPath).closest('a')).not.toBeNull()
+    expect(view.container.querySelector('pre video')).toBeNull()
+
+    await act(async () => { gate.resolve({ src: '/api/session.video?token=prepared' }) })
+    const video = await waitFor(() => {
+      const candidate = view.container.querySelector('video')
+      expect(candidate).not.toBeNull()
+      return candidate!
+    })
+    expect(video.getAttribute('src')).toBe('/api/session.video?token=prepared')
+    expect(video.hasAttribute('controls')).toBe(true)
+    expect(video.getAttribute('preload')).toBe('metadata')
+    expect(video.hasAttribute('playsinline')).toBe(true)
+    expect(video.getAttribute('aria-label')).toBe(path)
+
+    fireEvent.error(video)
+    expect(view.container.querySelector('video')).toBeNull()
+    expect(screen.getByText(path).closest('code')).not.toBeNull()
+  })
+
+  it('keeps declined and rejected preparations as code and enables preparation only after finalization', async () => {
+    const localVideos = {
+      resolve: vi.fn((value: string) => value === '/tmp/rejected.mp4'
+        ? Promise.reject(new Error('refused'))
+        : Promise.resolve(undefined)),
+    }
+    const source = '`/tmp/rejected.mp4` and `/tmp/declined.webm`'
+    const view = render(<MarkdownText text={source} streaming localVideos={localVideos} />)
+    expect(localVideos.resolve).not.toHaveBeenCalled()
+    expect(view.container.querySelectorAll('code')).toHaveLength(2)
+
+    view.rerender(<MarkdownText text={source} localVideos={localVideos} />)
+    await waitFor(() => { expect(localVideos.resolve).toHaveBeenCalledTimes(2) })
+    expect(view.container.querySelector('video')).toBeNull()
+    expect([...view.container.querySelectorAll('code')].map(code => code.textContent)).toEqual([
+      '/tmp/rejected.mp4',
+      '/tmp/declined.webm',
+    ])
+  })
+
+  it('aborts a stale preparation and ignores its late result', async () => {
+    const requests: Array<{
+      readonly value: string
+      readonly signal: AbortSignal
+      readonly gate: ReturnType<typeof deferred<{ readonly src: string } | undefined>>
+    }> = []
+    const localVideos = {
+      resolve: (value: string, signal: AbortSignal) => {
+        const gate = deferred<{ readonly src: string } | undefined>()
+        requests.push({ value, signal, gate })
+        return gate.promise
+      },
+    }
+    const view = render(<MarkdownText text="`/tmp/old.mp4`" localVideos={localVideos} />)
+    await waitFor(() => { expect(requests).toHaveLength(1) })
+
+    view.rerender(<MarkdownText text="`/tmp/new.webm`" localVideos={localVideos} />)
+    await waitFor(() => { expect(requests).toHaveLength(2) })
+    expect(requests[0]?.signal.aborted).toBe(true)
+    await act(async () => { requests[0]?.gate.resolve({ src: '/stale' }) })
+    expect(view.container.querySelector('video')).toBeNull()
+
+    await act(async () => { requests[1]?.gate.resolve({ src: '/fresh' }) })
+    await waitFor(() => {
+      expect(view.container.querySelector('video')?.getAttribute('src')).toBe('/fresh')
+    })
+  })
+
   it('exposes the CJK strong syntax as a micromark extension needing CommonMark attention markers', () => {
     const extension = cjkFriendlyStrong()
     expect(cjkFriendlyStrong()).toBe(extension)
@@ -254,6 +355,101 @@ describe('MarkdownText', () => {
       expect(image.getAttribute('decoding')).toBe('async')
       expect(image.getAttribute('referrerpolicy')).toBe('no-referrer')
     }
+  })
+
+  it('renders opted-in HTTP(S) video image destinations with native controls', () => {
+    const markdown = [
+      '![MP4 preview](https://media.example.com/demo.MP4?token=one#t=2)',
+      '![WebM preview][clip]',
+      '![](http://media.example.com/empty.m4v)',
+      '',
+      '[clip]: https://media.example.com/demo.webm',
+    ].join('\n\n')
+    const { container } = render(<MarkdownText text={markdown} renderRemoteVideos />)
+    const videos = [...container.querySelectorAll('video')]
+    expect(videos.map(video => video.getAttribute('src'))).toEqual([
+      'https://media.example.com/demo.MP4?token=one#t=2',
+      'https://media.example.com/demo.webm',
+      'http://media.example.com/empty.m4v',
+    ])
+    expect(videos.map(video => video.getAttribute('aria-label'))).toEqual([
+      'MP4 preview',
+      'WebM preview',
+      null,
+    ])
+    for (const video of videos) {
+      expect(video.hasAttribute('controls')).toBe(true)
+      expect(video.getAttribute('preload')).toBe('metadata')
+      expect(video.hasAttribute('playsinline')).toBe(true)
+      expect(video.hasAttribute('autoplay')).toBe(false)
+      expect(video.hasAttribute('loop')).toBe(false)
+    }
+    expect(videos[0]?.textContent).toBe('MP4 preview')
+  })
+
+  it('keeps video-looking images as images unless the caller opts in', () => {
+    const { container } = render(<MarkdownText text="![Preview](https://media.example.com/demo.mp4)" />)
+    expect(container.querySelector('video')).toBeNull()
+    expect(container.querySelector('img')?.getAttribute('src')).toBe('https://media.example.com/demo.mp4')
+  })
+
+  it('keeps opted-in videos inert while streaming and creates the player on finalization', () => {
+    const source = '![Preview](https://media.example.com/demo.ogv)'
+    const live = render(<MarkdownText text={source} streaming renderRemoteVideos />)
+    expect(live.container.querySelector('video')).toBeNull()
+    expect(live.container.querySelector('img')).toBeNull()
+    expect(live.container.textContent).toBe('Preview')
+
+    live.rerender(<MarkdownText text={source} renderRemoteVideos />)
+    expect(live.container.querySelector('video')?.getAttribute('src')).toBe(
+      'https://media.example.com/demo.ogv',
+    )
+  })
+
+  it('keeps linked video image destinations as linked alt text', () => {
+    const markdown = [
+      '[![Direct preview](https://media.example.com/direct.mp4)](https://example.com/direct)',
+      '[![Reference preview][clip]](https://example.com/reference)',
+      '',
+      '[clip]: https://media.example.com/reference.webm',
+    ].join('\n\n')
+    const { container } = render(<MarkdownText text={markdown} renderRemoteVideos />)
+
+    expect(container.querySelector('video')).toBeNull()
+    expect(container.querySelector('img')).toBeNull()
+    expect([...container.querySelectorAll('a')].map(anchor => ({
+      href: anchor.getAttribute('href'),
+      text: anchor.textContent,
+    }))).toEqual([
+      { href: 'https://example.com/direct', text: 'Direct preview' },
+      { href: 'https://example.com/reference', text: 'Reference preview' },
+    ])
+  })
+
+  it('does not promote local, unsafe, raw-HTML, or near-match destinations to video', () => {
+    const markdown = [
+      '![relative](clip.mp4)',
+      '![absolute local](/workspace/clip.webm)',
+      '![file](file:///workspace/clip.mov)',
+      '![data](data:video/mp4;base64,AAAA)',
+      '![script](javascript:alert(1).mp4)',
+      '![blob](blob:https://example.com/id.mp4)',
+      '![near match](https://media.example.com/clip.mp4.exe)',
+      '<video controls src="https://media.example.com/raw.mp4"></video>',
+    ].join('\n\n')
+    const { container } = render(<MarkdownText text={markdown} renderRemoteVideos />)
+
+    expect(container.querySelector('video')).toBeNull()
+    expect([...container.querySelectorAll('img')].map(image => image.getAttribute('src'))).toEqual([
+      'https://media.example.com/clip.mp4.exe',
+    ])
+    expect(container.textContent).toContain('relative')
+    expect(container.textContent).toContain('absolute local')
+    expect(container.textContent).toContain('file')
+    expect(container.textContent).toContain('data')
+    expect(container.textContent).toContain('script')
+    expect(container.textContent).toContain('blob')
+    expect(container.textContent).toContain('<video controls')
   })
 
   it('neutralizes raw HTML, unsafe or relative links, and unsupported images', () => {

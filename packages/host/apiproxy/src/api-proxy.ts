@@ -52,6 +52,7 @@ import {
   type SessionLogExportReady,
   type SessionLogCompressionLevel,
 } from './session-export.ts'
+import { SessionVideoPreparationError, SessionVideoRegistry } from './session-video.ts'
 import type { SessionRawArtifact } from '@deepseek-ai/dsh-session-persistence'
 import {
   SESSION_SEARCH_RESULT_LIMIT,
@@ -1072,6 +1073,7 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
   const pendingApprovals = new Map<RpcId, PendingApproval>()
   const muxQueues = new Set<FrameQueue<RpcRequest<MuxFrame>>>()
   const imageAdmissionChains = new WeakMap<Agent, Promise<void>>()
+  const sessionVideos = new SessionVideoRegistry()
 
   /** Serialize image admission with model selection for one agent. */
   function serializeImageAdmission<T>(agent: Agent, operation: () => Promise<T>): Promise<T> {
@@ -2465,6 +2467,35 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
         }
       },
 
+      async prepareLocalVideo(request, signal) {
+        const { sessionId } = request.payload
+        try {
+          const source = await historySourceFor(sessionId)
+          const session = sourceSession(source)
+          const cut = historyCutOf(source, false)
+          return ok(request, await sessionVideos.prepare(
+            request.payload,
+            { header: session.header, events: cut.events },
+            signal,
+          ))
+        } catch (error: unknown) {
+          if (signal.aborted) {
+            return err(request, { code: 'cancelled', message: 'local video preparation was cancelled', details: {} })
+          }
+          if (error instanceof SessionNotFound) {
+            return err(request, { code: 'session-not-found', message: error.message, details: { sessionId } })
+          }
+          if (error instanceof SessionVideoPreparationError) {
+            return err(request, { code: 'bad-request', message: error.message, details: { issues: [] } })
+          }
+          return err(request, {
+            code: 'internal',
+            message: `local video preparation failed for session "${sessionId}"`,
+            details: {},
+          })
+        }
+      },
+
       updateQueue(request) {
         const { sessionId, itemId, action } = request.payload
         if (action.kind === 'edit' && action.content.some(block => block.type !== 'text')) {
@@ -3535,6 +3566,10 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
     },
 
     downloads: {
+      sessionVideo(request, signal) {
+        return sessionVideos.serve(request, signal)
+      },
+
       async sessionLog(request, signal) {
         // Clean error path first: missing services answer 500 and a missing
         // root artifact 404 before any zip byte is produced. The root content

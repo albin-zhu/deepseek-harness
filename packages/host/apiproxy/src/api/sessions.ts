@@ -361,6 +361,18 @@ export interface SessionsApi {
   Promise<RpcResponse<{ attachment: ImageAttachmentRef; data: string }>>
 
   /**
+   * Prepares an opaque browser URL for a local video path named by this exact
+   * assistant message. Paths outside the session cwd additionally require a
+   * human-authored reference in the same turn.
+   */
+  prepareLocalVideo(request: RpcRequest<{
+    sessionId: SessionId
+    turn: number
+    assistantSeq: number
+    path: string
+  }>, signal: AbortSignal): Promise<RpcResponse<{ src: string }>>
+
+  /**
    * Edits, removes, or strictly steers one pending queued occurrence on an ordinary session.
    * Session-backed subagents reject with `agent-busy`.
    */

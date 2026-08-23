@@ -2585,6 +2585,11 @@ function createFixtureWorld(options: FixtureOptions): FixtureWorld {
         }
         return ok(request, stored)
       },
+      prepareLocalVideo: request => err(request, {
+        code: 'bad-request',
+        message: 'fixture mode does not serve local host videos',
+        details: { issues: [] },
+      }),
       updateQueue: request => err(request, {
         code: 'queue-item-not-found',
         message: 'fixture has no pending queue item',
@@ -3086,6 +3091,7 @@ function createFixtureWorld(options: FixtureOptions): FixtureWorld {
     // stub is never reached through the fixture's dispatch.
     downloads: {
       sessionLog: () => Promise.resolve(new Response('fixture mode does not serve session export', { status: 404 })),
+      sessionVideo: () => Promise.resolve(new Response('fixture mode does not serve local video', { status: 404 })),
     },
   }
 
@@ -3185,6 +3191,7 @@ export class FixtureApiClient extends AbstractApiClient {
       case 'session.fork': return this.api.sessions.fork(request)
       case 'session.prompt': return this.api.sessions.prompt(request)
       case 'session.attachment': return this.api.sessions.attachment(request)
+      case 'session.prepareLocalVideo': return this.api.sessions.prepareLocalVideo(request, signal)
       case 'session.updateQueue': return this.api.sessions.updateQueue(request)
       case 'session.cancel': return this.api.sessions.cancel(request)
       case 'subagent.list': return this.api.subagents.list(request)
